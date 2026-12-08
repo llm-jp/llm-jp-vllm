@@ -5,11 +5,6 @@
 import json
 from collections.abc import Sequence
 
-try:
-    from vllm.renderers.chat_utils import make_tool_call_id
-except ImportError:
-    from vllm.entrypoints.chat_utils import make_tool_call_id
-
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.entrypoints.generate.base.protocol import (
     DeltaFunctionCall,
@@ -21,6 +16,7 @@ from vllm.entrypoints.generate.base.protocol import (
 )
 from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
 from vllm.logger import init_logger
+from vllm.renderers.chat_utils import make_tool_call_id
 from vllm.tokenizers import TokenizerLike
 from vllm.tool_parsers import ToolParser, ToolParserManager
 
@@ -65,8 +61,7 @@ class Llmjp4ToolParser(ToolParser):
     def adjust_request(
         self, request: ChatCompletionRequest | ResponsesRequest
     ) -> ChatCompletionRequest | ResponsesRequest:
-        # Only Chat Completions requests carry the fields adjusted below
-        # (ResponsesRequest has no stop_token_ids).
+        # Apply Harmony stop tokens only to Chat Completions tool requests.
         if (
             not isinstance(request, ChatCompletionRequest)
             or not request.tools

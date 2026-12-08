@@ -5,11 +5,13 @@ with vLLM entrypoints.
 
 ## Installation
 
+This plugin requires vLLM 0.33.0 or later.
+
 ```shell
 uv pip install llm-jp-vllm
 ```
 
-The above command installs `llm-jp-vllm` directory onto your environment's `site-packages`.
+To install from a local checkout, run `uv pip install .` in the repository root.
 
 ## Usage
 

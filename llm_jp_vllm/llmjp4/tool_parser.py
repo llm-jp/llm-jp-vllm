@@ -67,27 +67,39 @@ def _forced_tool_grammar(
         tag.AnyTextFormat(excludes=["<|end|>", "<|return|>", "<|call|>"]),
         next_assistant,
     )
-    argument_header = _sequence(
-        channel,
-        tag.RegexFormat(pattern=" *commentary *"),
-        marker("<|constrain|>"),
-        tag.RegexFormat(pattern=" *json"),
-        message,
-        tag.RegexFormat(pattern=" *"),
-    )
-    call = tag.OrFormat(
+    commentary = _sequence(channel, tag.RegexFormat(pattern=" *commentary"))
+    json_type = tag.OrFormat(
         elements=[
+            tag.RegexFormat(pattern=" +json"),
             _sequence(
-                tag.ConstStringFormat(value=f" to=functions.{function.name}"),
-                argument_header,
+                tag.RegexFormat(pattern=" *"),
+                marker("<|constrain|>"),
+                tag.RegexFormat(pattern=" *json"),
+            ),
+        ]
+    )
+    calls: list[tag.Format] = []
+    for function in functions:
+        recipient = tag.ConstStringFormat(value=f" to=functions.{function.name}")
+        address = tag.OrFormat(
+            elements=[
+                _sequence(recipient, commentary),
+                _sequence(commentary, recipient),
+            ]
+        )
+        calls.append(
+            _sequence(
+                address,
+                json_type,
+                message,
+                tag.RegexFormat(pattern=" *"),
                 tag.JSONSchemaFormat(
                     json_schema=function.parameters or {"type": "object"}
                 ),
             )
-            for function in functions
-        ]
-    )
-    turn: list[tag.Format] = [tag.OptionalFormat(content=analysis), call]
+        )
+    call = _sequence(tag.StarFormat(content=analysis), tag.OrFormat(elements=calls))
+    turn: list[tag.Format] = [call]
     if parallel:
         turn.append(tag.StarFormat(content=_sequence(next_assistant, call)))
     # vLLM consumes <|call|> as a stop token after the grammar is complete.
@@ -141,8 +153,12 @@ class Llmjp4ToolParser(ToolParser):
                 f"tool_choice={request.tool_choice!r} is not supported by the "
                 "llmjp4 tool parser on this vLLM version"
             )
-        elif choice == "required" or isinstance(
-            choice, ChatCompletionNamedToolChoiceParam
+        elif (
+            choice == "required"
+            or isinstance(choice, ChatCompletionNamedToolChoiceParam)
+        ) and (
+            (outputs := request.extract_structured_outputs()) is None
+            or outputs.structural_tag is None
         ):
             functions = [
                 tool.function

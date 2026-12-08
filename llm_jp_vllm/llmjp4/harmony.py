@@ -160,8 +160,7 @@ def iter_text_messages(text: str) -> Iterator[HarmonyTextMessage]:
     dropped. The text is assumed to continue the "<|start|>assistant"
     prefill, so the first message's role is pre-seeded.
     """
-    # Decoding a direct tool call can strip the leading space before "to=".
-    sections: dict[str, str] = {"role": "assistant "}
+    sections: dict[str, str] = {"role": "assistant"}
     section: str | None = "role"
     header: HarmonyHeader | None = None
     body_parts: list[str] = []

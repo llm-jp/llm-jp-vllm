@@ -102,11 +102,6 @@ def reconstruct_tool_calls(deltas: list[DeltaMessage]) -> list[tuple[str, str]]:
             [("get_current_time", "{}")],
             id="no-arguments",
         ),
-        pytest.param(
-            "to=functions.clock<|channel|>commentary <|constrain|> json<|message|>{}",
-            [("clock", "{}")],
-            id="direct-call-without-leading-space",
-        ),
     ],
 )
 def test_extract_tool_calls(
@@ -168,19 +163,27 @@ def test_forced_tool_choice(tool_parser, fake_tokenizer, tool_choice, parallel) 
     assert adjusted.resolve_reasoning_ended(None, []) is True
 
     prefix = "<|channel|>analysis<|message|>Thinking<|end|><|start|>assistant"
-    header = "<|channel|>commentary <|constrain|> json<|message|>"
-    weather = " to=functions.weather" + header
+    commentary = "<|channel|>commentary"
+    json_header = " <|constrain|> json<|message|>"
+    inline_json = " json<|message|>"
+    header = commentary + json_header
+    recipient = " to=functions.weather"
+    weather = recipient + header
     clock = " to=functions.clock" + header + "{}"
-    call = weather + '{"city":"Tokyo"}'
+    args = '{"city":"Tokyo"}'
+    call = weather + args
     outputs = [
         (prefix + "<|channel|>final<|message|>Hello<|return|>", False),
         (call + "<|call|>", True),
-        (prefix + call + "<|call|>", True),
+        (prefix * 2 + call + "<|call|>", True),
+        (recipient + commentary + inline_json + args + "<|call|>", True),
+        (commentary + recipient + json_header + args + "<|call|>", True),
+        (commentary + recipient + inline_json + args + "<|call|>", True),
         (weather + "{}<|call|>", False),
         (clock + "<|call|>", tool_choice == "required"),
         (" to=functions.unknown" + header + "{}<|call|>", False),
         (
-            call + "<|end|><|start|>assistant" + call + "<|call|>",
+            call + "<|end|><|start|>assistant" + prefix + call + "<|call|>",
             tool_choice == "required" and parallel,
         ),
     ]
@@ -196,7 +199,25 @@ def test_forced_tool_choice(tool_parser, fake_tokenizer, tool_choice, parallel) 
     for token_ids, expected in traces:
         matcher = xgr.GrammarMatcher(grammar)
         accepted = all(matcher.accept_token(i) for i in token_ids)
-        assert (accepted and matcher.is_terminated()) is expected
+        assert (accepted and matcher.is_terminated()) is expected, (
+            fake_tokenizer.decode(token_ids)
+        )
+
+
+@pytest.mark.parametrize("field", ["structured_outputs", "response_format"])
+def test_forced_tool_choice_preserves_structural_tag(tool_parser, field) -> None:
+    tag = {"type": "structural_tag", "format": {"type": "const_string", "value": "OK"}}
+    constraint = (
+        {"structural_tag": json.dumps(tag)} if field == "structured_outputs" else tag
+    )
+    request = ChatCompletionRequest(
+        messages=[],
+        tools=[{"type": "function", "function": {"name": "clock"}}],
+        tool_choice="required",
+        **{field: constraint},
+    )
+    adjusted = tool_parser.adjust_request(request)
+    assert json.loads(adjusted.extract_structured_outputs().structural_tag) == tag
 
 
 def test_streaming_delta_protocol(

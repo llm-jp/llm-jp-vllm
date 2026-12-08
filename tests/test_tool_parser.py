@@ -102,6 +102,11 @@ def reconstruct_tool_calls(deltas: list[DeltaMessage]) -> list[tuple[str, str]]:
             [("get_current_time", "{}")],
             id="no-arguments",
         ),
+        pytest.param(
+            "to=functions.clock<|channel|>commentary <|constrain|> json<|message|>{}",
+            [("clock", "{}")],
+            id="direct-call-without-leading-space",
+        ),
     ],
 )
 def test_extract_tool_calls(
@@ -141,35 +146,52 @@ def test_adjust_request_preserves_responses_token_settings(
     ["required", {"type": "function", "function": {"name": "weather"}}],
     ids=["required", "named"],
 )
-def test_forced_tool_choice(tool_parser, fake_tokenizer, tool_choice) -> None:
+@pytest.mark.parametrize("parallel", [False, True])
+def test_forced_tool_choice(tool_parser, fake_tokenizer, tool_choice, parallel) -> None:
     request = ChatCompletionRequest(
         messages=[],
         tools=[
-            {"type": "function", "function": {"name": name}}
-            for name in ("clock", "weather")
+            {"type": "function", "function": {"name": "clock"}},
+            {
+                "type": "function",
+                "function": {
+                    "name": "weather",
+                    "parameters": {"const": {"city": "Tokyo"}},
+                },
+            },
         ],
         tool_choice=tool_choice,
+        parallel_tool_calls=parallel,
     )
     adjusted = tool_parser.adjust_request(request)
     assert adjusted.structured_outputs is not None
     assert adjusted.resolve_reasoning_ended(None, []) is True
 
     prefix = "<|channel|>analysis<|message|>Thinking<|end|><|start|>assistant"
-    body = "<|channel|>commentary <|constrain|> json<|message|>{}<|call|>"
+    header = "<|channel|>commentary <|constrain|> json<|message|>"
+    weather = " to=functions.weather" + header
+    clock = " to=functions.clock" + header + "{}"
+    call = weather + '{"city":"Tokyo"}'
     outputs = [
-        ("<|channel|>final<|message|>Hello<|return|>", False),
-        (" to=functions.weather" + body, True),
-        (" to=functions.clock" + body, tool_choice == "required"),
-        (" to=functions.unknown" + body, False),
+        (prefix + "<|channel|>final<|message|>Hello<|return|>", False),
+        (call + "<|call|>", True),
+        (prefix + call + "<|call|>", True),
+        (weather + "{}<|call|>", False),
+        (clock + "<|call|>", tool_choice == "required"),
+        (" to=functions.unknown" + header + "{}<|call|>", False),
+        (
+            call + "<|end|><|start|>assistant" + call + "<|call|>",
+            tool_choice == "required" and parallel,
+        ),
     ]
-    traces = [(fake_tokenizer.encode(prefix + text), ok) for text, ok in outputs]
+    traces = [(fake_tokenizer.encode(text), ok) for text, ok in outputs]
     vocab = fake_tokenizer.get_vocab()
     tokens = [""] * (max(vocab.values()) + 1)
     for token, token_id in vocab.items():
         tokens[token_id] = token
     info = xgr.TokenizerInfo(tokens, stop_token_ids=adjusted.stop_token_ids)
-    grammar = xgr.GrammarCompiler(info).compile_structural_tag(
-        adjusted.structured_outputs.structural_tag
+    grammar = xgr.GrammarCompiler(info).compile_grammar(
+        xgr.Grammar.from_structural_tag(adjusted.structured_outputs.structural_tag)
     )
     for token_ids, expected in traces:
         matcher = xgr.GrammarMatcher(grammar)

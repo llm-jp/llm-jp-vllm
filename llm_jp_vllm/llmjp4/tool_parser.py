@@ -5,20 +5,26 @@
 import json
 from collections.abc import Sequence
 
-from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
+from vllm.entrypoints.openai.chat_completion.protocol import (
+    ChatCompletionNamedToolChoiceParam,
+    ChatCompletionRequest,
+)
 from vllm.entrypoints.generate.base.protocol import (
     DeltaFunctionCall,
     DeltaMessage,
     DeltaToolCall,
     ExtractedToolCallInformation,
     FunctionCall,
+    FunctionDefinition,
     ToolCall,
 )
 from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
 from vllm.logger import init_logger
 from vllm.renderers.chat_utils import make_tool_call_id
+from vllm.sampling_params import StructuredOutputsParams
 from vllm.tokenizers import TokenizerLike
 from vllm.tool_parsers import ToolParser, ToolParserManager
+from xgrammar import structural_tag as tag
 
 from llm_jp_vllm.llmjp4.harmony import (
     HarmonyMessageKind,
@@ -33,6 +39,59 @@ logger = init_logger(__name__)
 # Serving layers without this attribute do not route named/required
 # tool_choice through the parser.
 _HONORS_REQUIRED_AND_NAMED = hasattr(ToolParser, "supports_required_and_named")
+
+
+def _sequence(*elements: tag.Format) -> tag.SequenceFormat:
+    return tag.SequenceFormat(elements=list(elements))
+
+
+def _forced_tool_grammar(
+    vocab: dict[str, int], functions: Sequence[FunctionDefinition], parallel: bool
+) -> str:
+    # vLLM validates the grammar before the backend has a tokenizer.
+    def marker(name: str) -> tag.TokenFormat:
+        return tag.TokenFormat(token=vocab[name])
+
+    channel = marker("<|channel|>")
+    message = marker("<|message|>")
+    next_assistant = _sequence(
+        marker("<|end|>"),
+        marker("<|start|>"),
+        tag.RegexFormat(pattern=" *assistant"),
+    )
+    # The prompt already ends in <|start|>assistant.
+    analysis = _sequence(
+        channel,
+        tag.RegexFormat(pattern=" *analysis"),
+        message,
+        tag.AnyTextFormat(excludes=["<|end|>", "<|return|>", "<|call|>"]),
+        next_assistant,
+    )
+    argument_header = _sequence(
+        channel,
+        tag.RegexFormat(pattern=" *commentary *"),
+        marker("<|constrain|>"),
+        tag.RegexFormat(pattern=" *json"),
+        message,
+        tag.RegexFormat(pattern=" *"),
+    )
+    call = tag.OrFormat(
+        elements=[
+            _sequence(
+                tag.ConstStringFormat(value=f" to=functions.{function.name}"),
+                argument_header,
+                tag.JSONSchemaFormat(
+                    json_schema=function.parameters or {"type": "object"}
+                ),
+            )
+            for function in functions
+        ]
+    )
+    turn: list[tag.Format] = [tag.OptionalFormat(content=analysis), call]
+    if parallel:
+        turn.append(tag.StarFormat(content=_sequence(next_assistant, call)))
+    # vLLM consumes <|call|> as a stop token after the grammar is complete.
+    return tag.StructuralTag(format=tag.SequenceFormat(elements=turn)).model_dump_json()
 
 
 @ToolParserManager.register_module(["llmjp4"])  # type: ignore[arg-type]
@@ -71,7 +130,9 @@ class Llmjp4ToolParser(ToolParser):
 
         # Skip the base implementation for required/named tool_choice:
         # its bare-JSON structured outputs conflict with Harmony headers.
-        if request.tool_choice in ("auto", None):
+        choice = request.tool_choice
+        tools = request.tools
+        if choice in ("auto", None):
             request = super().adjust_request(request)
         elif not _HONORS_REQUIRED_AND_NAMED:
             # Serving would return raw Harmony text as the tool
@@ -80,6 +141,25 @@ class Llmjp4ToolParser(ToolParser):
                 f"tool_choice={request.tool_choice!r} is not supported by the "
                 "llmjp4 tool parser on this vLLM version"
             )
+        elif choice == "required" or isinstance(
+            choice, ChatCompletionNamedToolChoiceParam
+        ):
+            functions = [
+                tool.function
+                for tool in tools
+                if choice == "required" or tool.function.name == choice.function.name
+            ]
+            request.structured_outputs = StructuredOutputsParams(
+                structural_tag=_forced_tool_grammar(
+                    self.vocab,
+                    functions,
+                    parallel=choice == "required"
+                    and request.parallel_tool_calls is not False,
+                )
+            )
+            request.response_format = None
+            # The grammar includes analysis and constrains the first generated token.
+            request._grammar_from_parser = True
 
         request.skip_special_tokens = False
 

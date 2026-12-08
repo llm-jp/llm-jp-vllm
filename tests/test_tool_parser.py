@@ -6,6 +6,7 @@ from conftest import MULTIBYTE_CHAR_IDS, FakeLlmjp4Tokenizer
 
 pytest.importorskip("vllm")
 
+import xgrammar as xgr  # noqa: E402
 from vllm.entrypoints.openai.responses.protocol import ResponsesRequest  # noqa: E402
 
 from llm_jp_vllm.llmjp4.reasoning_parser import Llmjp4ReasoningParser  # noqa: E402
@@ -133,6 +134,47 @@ def test_adjust_request_preserves_responses_token_settings(
 
     assert adjusted.skip_special_tokens is skip_special_tokens
     assert adjusted.stop_token_ids == [42]
+
+
+@pytest.mark.parametrize(
+    "tool_choice",
+    ["required", {"type": "function", "function": {"name": "weather"}}],
+    ids=["required", "named"],
+)
+def test_forced_tool_choice(tool_parser, fake_tokenizer, tool_choice) -> None:
+    request = ChatCompletionRequest(
+        messages=[],
+        tools=[
+            {"type": "function", "function": {"name": name}}
+            for name in ("clock", "weather")
+        ],
+        tool_choice=tool_choice,
+    )
+    adjusted = tool_parser.adjust_request(request)
+    assert adjusted.structured_outputs is not None
+    assert adjusted.resolve_reasoning_ended(None, []) is True
+
+    prefix = "<|channel|>analysis<|message|>Thinking<|end|><|start|>assistant"
+    body = "<|channel|>commentary <|constrain|> json<|message|>{}<|call|>"
+    outputs = [
+        ("<|channel|>final<|message|>Hello<|return|>", False),
+        (" to=functions.weather" + body, True),
+        (" to=functions.clock" + body, tool_choice == "required"),
+        (" to=functions.unknown" + body, False),
+    ]
+    traces = [(fake_tokenizer.encode(prefix + text), ok) for text, ok in outputs]
+    vocab = fake_tokenizer.get_vocab()
+    tokens = [""] * (max(vocab.values()) + 1)
+    for token, token_id in vocab.items():
+        tokens[token_id] = token
+    info = xgr.TokenizerInfo(tokens, stop_token_ids=adjusted.stop_token_ids)
+    grammar = xgr.GrammarCompiler(info).compile_structural_tag(
+        adjusted.structured_outputs.structural_tag
+    )
+    for token_ids, expected in traces:
+        matcher = xgr.GrammarMatcher(grammar)
+        accepted = all(matcher.accept_token(i) for i in token_ids)
+        assert (accepted and matcher.is_terminated()) is expected
 
 
 def test_streaming_delta_protocol(

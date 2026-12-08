@@ -6,6 +6,7 @@ from conftest import MULTIBYTE_CHAR_IDS, FakeLlmjp4Tokenizer
 
 pytest.importorskip("vllm")
 
+import xgrammar as xgr  # noqa: E402
 from vllm.entrypoints.openai.responses.protocol import ResponsesRequest  # noqa: E402
 
 from llm_jp_vllm.llmjp4.reasoning_parser import Llmjp4ReasoningParser  # noqa: E402
@@ -133,6 +134,90 @@ def test_adjust_request_preserves_responses_token_settings(
 
     assert adjusted.skip_special_tokens is skip_special_tokens
     assert adjusted.stop_token_ids == [42]
+
+
+@pytest.mark.parametrize(
+    "tool_choice",
+    ["required", {"type": "function", "function": {"name": "weather"}}],
+    ids=["required", "named"],
+)
+@pytest.mark.parametrize("parallel", [False, True])
+def test_forced_tool_choice(tool_parser, fake_tokenizer, tool_choice, parallel) -> None:
+    request = ChatCompletionRequest(
+        messages=[],
+        tools=[
+            {"type": "function", "function": {"name": "clock"}},
+            {
+                "type": "function",
+                "function": {
+                    "name": "weather",
+                    "parameters": {"const": {"city": "Tokyo"}},
+                },
+            },
+        ],
+        tool_choice=tool_choice,
+        parallel_tool_calls=parallel,
+    )
+    adjusted = tool_parser.adjust_request(request)
+    assert adjusted.structured_outputs is not None
+    assert adjusted.resolve_reasoning_ended(None, []) is True
+
+    prefix = "<|channel|>analysis<|message|>Thinking<|end|><|start|>assistant"
+    commentary = "<|channel|>commentary"
+    json_header = " <|constrain|> json<|message|>"
+    inline_json = " json<|message|>"
+    header = commentary + json_header
+    recipient = " to=functions.weather"
+    weather = recipient + header
+    clock = " to=functions.clock" + header + "{}"
+    args = '{"city":"Tokyo"}'
+    call = weather + args
+    outputs = [
+        (prefix + "<|channel|>final<|message|>Hello<|return|>", False),
+        (call + "<|call|>", True),
+        (prefix * 2 + call + "<|call|>", True),
+        (recipient + commentary + inline_json + args + "<|call|>", True),
+        (commentary + recipient + json_header + args + "<|call|>", True),
+        (commentary + recipient + inline_json + args + "<|call|>", True),
+        (weather + "{}<|call|>", False),
+        (clock + "<|call|>", tool_choice == "required"),
+        (" to=functions.unknown" + header + "{}<|call|>", False),
+        (
+            call + "<|end|><|start|>assistant" + prefix + call + "<|call|>",
+            tool_choice == "required" and parallel,
+        ),
+    ]
+    traces = [(fake_tokenizer.encode(text), ok) for text, ok in outputs]
+    vocab = fake_tokenizer.get_vocab()
+    tokens = [""] * (max(vocab.values()) + 1)
+    for token, token_id in vocab.items():
+        tokens[token_id] = token
+    info = xgr.TokenizerInfo(tokens, stop_token_ids=adjusted.stop_token_ids)
+    grammar = xgr.GrammarCompiler(info).compile_grammar(
+        xgr.Grammar.from_structural_tag(adjusted.structured_outputs.structural_tag)
+    )
+    for token_ids, expected in traces:
+        matcher = xgr.GrammarMatcher(grammar)
+        accepted = all(matcher.accept_token(i) for i in token_ids)
+        assert (accepted and matcher.is_terminated()) is expected, (
+            fake_tokenizer.decode(token_ids)
+        )
+
+
+@pytest.mark.parametrize("field", ["structured_outputs", "response_format"])
+def test_forced_tool_choice_preserves_structural_tag(tool_parser, field) -> None:
+    tag = {"type": "structural_tag", "format": {"type": "const_string", "value": "OK"}}
+    constraint = (
+        {"structural_tag": json.dumps(tag)} if field == "structured_outputs" else tag
+    )
+    request = ChatCompletionRequest(
+        messages=[],
+        tools=[{"type": "function", "function": {"name": "clock"}}],
+        tool_choice="required",
+        **{field: constraint},
+    )
+    adjusted = tool_parser.adjust_request(request)
+    assert json.loads(adjusted.extract_structured_outputs().structural_tag) == tag
 
 
 def test_streaming_delta_protocol(

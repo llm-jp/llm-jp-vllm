@@ -118,16 +118,21 @@ def test_extract_tool_calls(
     assert len({tool_call.id for tool_call in result.tool_calls}) == len(expected_calls)
 
 
-def test_adjust_request_ignores_responses_api_requests(tool_parser) -> None:
-    # ResponsesRequest has no stop_token_ids; the Harmony adjustments
-    # only apply to Chat Completions requests.
+@pytest.mark.parametrize("skip_special_tokens", [None, True, False])
+def test_adjust_request_preserves_responses_token_settings(
+    tool_parser, skip_special_tokens
+) -> None:
     request = ResponsesRequest(
-        input="Hi", tools=[{"type": "function", "name": "echo", "parameters": {}}]
+        input="Hi",
+        tools=[{"type": "function", "name": "echo", "parameters": {}}],
+        skip_special_tokens=skip_special_tokens,
+        stop_token_ids=[42],
     )
 
     adjusted = tool_parser.adjust_request(request)
 
-    assert adjusted.skip_special_tokens is True
+    assert adjusted.skip_special_tokens is skip_special_tokens
+    assert adjusted.stop_token_ids == [42]
 
 
 def test_streaming_delta_protocol(

@@ -4,10 +4,10 @@ from conftest import MULTIBYTE_CHAR_IDS, FakeLlmjp4Tokenizer
 
 pytest.importorskip("vllm")
 
+from vllm.entrypoints.generate.base.protocol import DeltaMessage  # noqa: E402
 from vllm.entrypoints.openai.chat_completion.protocol import (  # noqa: E402
     ChatCompletionRequest,
 )
-from vllm.entrypoints.openai.engine.protocol import DeltaMessage  # noqa: E402
 
 from llm_jp_vllm.llmjp4.reasoning_parser import Llmjp4ReasoningParser  # noqa: E402
 

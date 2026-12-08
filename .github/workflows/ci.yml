@@ -28,10 +28,13 @@ jobs:
       run: uv python install ${{ matrix.python-version }}
 
     - name: Install dependencies
-      run: uv sync --all-extras --dev
+      run: uv sync --locked --all-extras --dev --python ${{ matrix.python-version }}
 
     - name: Perform lint
       run: uv run ruff check llm_jp_vllm tests
 
     - name: Perform format
       run: uv run ruff format --check llm_jp_vllm tests
+
+    - name: Test parsers
+      run: uv run --locked pytest
